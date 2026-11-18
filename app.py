@@ -475,9 +475,6 @@ with header2:
 # 4. HERO SECTION
 # ==========================================
 
-# st.html renders HTML directly instead of displaying
-# the HTML tags as ordinary text.
-
 st.html("""
 <div class="hero">
 
@@ -587,8 +584,6 @@ uploaded_file = st.file_uploader(
 # If a visitor selected Open in Recent Activity, use that saved image until
 # another image is uploaded. The uploaded file remains the normal priority.
 if st.session_state.pop("_recent_open_pending", False):
-    # The Open button was just clicked. Do not let the old uploader value
-    # override the selected recent image during this rerun.
     st.session_state["_force_recent_open"] = True
 elif uploaded_file is not None:
     if uploaded_file.name != st.session_state.get("_opened_recent_filename"):
@@ -882,8 +877,11 @@ else:
             key="add_current_to_recent"
         ):
             try:
-                image_bytes = uploaded_file.getvalue()
+                # Read the bytes of the currently active image
+                uploaded_file.seek(0)
+                image_bytes = uploaded_file.read()
                 image_data = base64.b64encode(image_bytes).decode("ascii")
+                
                 history = load_recent_activity()
                 new_activity = {
                     "filename": uploaded_file.name,
