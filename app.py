@@ -1,9 +1,9 @@
-
 import streamlit as st
 import numpy as np
 import io
 import json
 from datetime import datetime
+import time
 import matplotlib.pyplot as plt
 
 from PIL import Image
@@ -72,33 +72,54 @@ def load_recent_activity():
             key="imagelab_activity_reader"
         )
 
+        # The browser component may return None during its first render.
+        # Use the value delivered to its keyed Streamlit session state.
+        if saved_activity is None:
+            saved_activity = st.session_state.get(
+                "imagelab_activity_reader"
+            )
+
         if saved_activity is None or saved_activity == "":
-            return []
+            return st.session_state.get("_recent_activity_cache", [])
 
         if isinstance(saved_activity, str):
             saved_activity = json.loads(saved_activity)
 
         if isinstance(saved_activity, list):
-            return saved_activity
+            cleaned_activity = [
+                item for item in saved_activity
+                if isinstance(item, dict)
+            ][:ACTIVITY_LIMIT]
 
-        return []
+            st.session_state["_recent_activity_cache"] = cleaned_activity
+            return cleaned_activity
 
-    except Exception:
-        return []
+        return st.session_state.get("_recent_activity_cache", [])
+
+    except Exception as error:
+        st.session_state["_activity_read_error"] = str(error)
+        return st.session_state.get("_recent_activity_cache", [])
 
 
 def save_recent_activity(activity_items):
-    """Save activity metadata in the visitor's browser."""
+    """Save activity metadata, never the uploaded image itself."""
     if not LOCAL_STORAGE_AVAILABLE:
-        return
+        return False
 
     try:
+        activity_items = activity_items[:ACTIVITY_LIMIT]
+
         local_storage.setItem(
             ACTIVITY_STORAGE_KEY,
             json.dumps(activity_items, ensure_ascii=False)
         )
-    except Exception:
-        pass
+
+        st.session_state["_recent_activity_cache"] = activity_items
+        return True
+
+    except Exception as error:
+        st.session_state["_activity_save_error"] = str(error)
+        return False
 
 
 def describe_processing_actions(settings):
@@ -161,10 +182,18 @@ if LOCAL_STORAGE_AVAILABLE:
         use_container_width=True,
         key="clear_activity_history"
     ):
-        save_recent_activity([])
-        st.session_state.pop("_last_activity_signature", None)
-        st.sidebar.success("Activity history cleared.")
-        st.rerun()
+        if save_recent_activity([]):
+            st.session_state["_recent_activity_cache"] = []
+            st.sidebar.success("Activity history cleared.")
+
+            # Allow the browser component to finish setItem() before rerunning.
+            time.sleep(1.5)
+            st.rerun()
+        else:
+            st.sidebar.error(
+                "Unable to clear activity history. "
+                "Please try again."
+            )
 else:
     st.sidebar.warning(
         "Activity history needs the streamlit-local-storage package. "
@@ -841,7 +870,8 @@ else:
 
         if (
             LOCAL_STORAGE_AVAILABLE
-            and st.session_state.get("_last_activity_signature") != activity_signature
+            and st.session_state.get("_last_activity_signature")
+            != activity_signature
         ):
             history = load_recent_activity()
 
@@ -853,11 +883,24 @@ else:
 
             history.insert(0, new_activity)
             history = history[:ACTIVITY_LIMIT]
-            save_recent_activity(history)
-            st.session_state["_last_activity_signature"] = activity_signature
+
+            if save_recent_activity(history):
+                # Save the signature before rerunning to prevent duplicates.
+                st.session_state["_last_activity_signature"] = (
+                    activity_signature
+                )
+
+                # The package recommends waiting after setItem() when
+                # st.rerun() is used, so the browser can finish the write.
+                time.sleep(1.5)
+                st.rerun()
+            else:
+                st.warning(
+                    "Your image was processed, but Recent Activity "
+                    "could not be saved in this browser."
+                )
 
 
-        # ==========================================
         # 11. IMAGE PROCESSING PIPELINE
         # ==========================================
 
