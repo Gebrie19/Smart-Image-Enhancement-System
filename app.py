@@ -2,6 +2,7 @@ import streamlit as st
 import numpy as np
 import io
 import json
+import base64
 from datetime import datetime
 import time
 import matplotlib.pyplot as plt
@@ -71,52 +72,36 @@ def load_recent_activity():
             ACTIVITY_STORAGE_KEY,
             key="imagelab_activity_reader"
         )
-
-        # The browser component may return None during its first render.
-        # Use the value delivered to its keyed Streamlit session state.
         if saved_activity is None:
-            saved_activity = st.session_state.get(
-                "imagelab_activity_reader"
-            )
-
+            saved_activity = st.session_state.get("imagelab_activity_reader")
         if saved_activity is None or saved_activity == "":
             return st.session_state.get("_recent_activity_cache", [])
-
         if isinstance(saved_activity, str):
             saved_activity = json.loads(saved_activity)
-
         if isinstance(saved_activity, list):
             cleaned_activity = [
-                item for item in saved_activity
-                if isinstance(item, dict)
+                item for item in saved_activity if isinstance(item, dict)
             ][:ACTIVITY_LIMIT]
-
             st.session_state["_recent_activity_cache"] = cleaned_activity
             return cleaned_activity
-
         return st.session_state.get("_recent_activity_cache", [])
-
     except Exception as error:
         st.session_state["_activity_read_error"] = str(error)
         return st.session_state.get("_recent_activity_cache", [])
 
 
 def save_recent_activity(activity_items):
-    """Save activity metadata, never the uploaded image itself."""
+    """Save recent entries, including the source image needed to reopen them."""
     if not LOCAL_STORAGE_AVAILABLE:
         return False
-
     try:
         activity_items = activity_items[:ACTIVITY_LIMIT]
-
         local_storage.setItem(
             ACTIVITY_STORAGE_KEY,
             json.dumps(activity_items, ensure_ascii=False)
         )
-
         st.session_state["_recent_activity_cache"] = activity_items
         return True
-
     except Exception as error:
         st.session_state["_activity_save_error"] = str(error)
         return False
@@ -125,57 +110,69 @@ def save_recent_activity(activity_items):
 def describe_processing_actions(settings):
     """Create a short description of the active processing operations."""
     actions = []
-
     if settings["brightness"] != 0:
         actions.append(f"Brightness {settings['brightness']:+d}")
-
     if settings["contrast"] != 1.0:
         actions.append(f"Contrast {settings['contrast']:.1f}")
-
     if settings["gamma"] != 1.0:
         actions.append(f"Gamma {settings['gamma']:.1f}")
-
     if settings["equalization"]:
         actions.append("Histogram equalization")
-
     if settings["filter_method"] != "None":
         actions.append(
             f"{settings['filter_method']} ({settings['kernel_size']}×{settings['kernel_size']})"
         )
-
     if settings["grayscale"]:
         actions.append("Grayscale")
-
     if settings["negative"]:
         actions.append("Image negative")
-
     if settings["edge_method"] != "None":
         actions.append(f"{settings['edge_method']} edge detection")
-
     if not actions:
         actions.append("Original image / no adjustments")
-
     return ", ".join(actions)
 
 
-# Show activity history in the sidebar, including before an image is uploaded.
+# Show saved activity and let the visitor reopen an earlier editing session.
 st.sidebar.markdown("## 🕘 Recent Activity")
-st.sidebar.caption("Saved privately in this browser.")
+st.sidebar.caption("Saved privately in this browser. Select Open to restore an item.")
 
 if LOCAL_STORAGE_AVAILABLE:
     recent_activity = load_recent_activity()
 
     if recent_activity:
-        for activity in recent_activity[:ACTIVITY_LIMIT]:
-            st.sidebar.markdown(
-                f"**{activity.get('filename', 'Image')}**"
-            )
+        for activity_index, activity in enumerate(recent_activity[:ACTIVITY_LIMIT]):
+            st.sidebar.markdown(f"**{activity.get('filename', 'Image')}**")
             st.sidebar.caption(
                 f"{activity.get('time', '')} · {activity.get('actions', '')}"
             )
+            if activity.get("image_data") and activity.get("settings"):
+                if st.sidebar.button(
+                    "↗ Open",
+                    key=f"open_recent_activity_{activity_index}",
+                    use_container_width=True
+                ):
+                    try:
+                        image_bytes = base64.b64decode(activity["image_data"])
+                        st.session_state["_opened_recent_image_bytes"] = image_bytes
+                        st.session_state["_opened_recent_filename"] = activity.get(
+                            "filename", "recent_image.jpg"
+                        )
+                        st.session_state["_opened_recent_mime"] = activity.get(
+                            "mime_type", "image/jpeg"
+                        )
+                        st.session_state["_force_recent_open"] = True
+                        st.session_state["_recent_open_pending"] = True
+                        for setting_name, setting_value in activity["settings"].items():
+                            st.session_state[setting_name] = setting_value
+                        st.rerun()
+                    except Exception as error:
+                        st.sidebar.error(f"Could not open this item: {error}")
+            else:
+                st.sidebar.caption("This older entry has no saved image. Upload it again to reopen.")
             st.sidebar.markdown("---")
     else:
-        st.sidebar.caption("Your recent image-processing activity will appear here.")
+        st.sidebar.caption("Your saved image-processing sessions will appear here.")
 
     if st.sidebar.button(
         "🗑️ Clear Activity History",
@@ -184,16 +181,14 @@ if LOCAL_STORAGE_AVAILABLE:
     ):
         if save_recent_activity([]):
             st.session_state["_recent_activity_cache"] = []
+            st.session_state.pop("_opened_recent_image_bytes", None)
+            st.session_state.pop("_opened_recent_filename", None)
+            st.session_state["_force_recent_open"] = False
             st.sidebar.success("Activity history cleared.")
-
-            # Allow the browser component to finish setItem() before rerunning.
             time.sleep(1.5)
             st.rerun()
         else:
-            st.sidebar.error(
-                "Unable to clear activity history. "
-                "Please try again."
-            )
+            st.sidebar.error("Unable to clear activity history. Please try again.")
 else:
     st.sidebar.warning(
         "Activity history needs the streamlit-local-storage package. "
@@ -201,6 +196,7 @@ else:
     )
 
 st.sidebar.markdown("---")
+
 
 
 # ==========================================
@@ -588,6 +584,22 @@ uploaded_file = st.file_uploader(
     help="Supported image formats: JPG, JPEG, PNG."
 )
 
+# If a visitor selected Open in Recent Activity, use that saved image until
+# another image is uploaded. The uploaded file remains the normal priority.
+if st.session_state.pop("_recent_open_pending", False):
+    # The Open button was just clicked. Do not let the old uploader value
+    # override the selected recent image during this rerun.
+    st.session_state["_force_recent_open"] = True
+elif uploaded_file is not None:
+    if uploaded_file.name != st.session_state.get("_opened_recent_filename"):
+        st.session_state["_force_recent_open"] = False
+
+if st.session_state.get("_force_recent_open") and st.session_state.get("_opened_recent_image_bytes"):
+    restored_file = io.BytesIO(st.session_state["_opened_recent_image_bytes"])
+    restored_file.name = st.session_state.get("_opened_recent_filename", "recent_image.jpg")
+    restored_file.type = st.session_state.get("_opened_recent_mime", "image/jpeg")
+    uploaded_file = restored_file
+
 st.markdown(
     """
     <p style="text-align:center;color:#71809a;font-size:13px;">
@@ -658,6 +670,7 @@ else:
 
     try:
 
+        uploaded_file.seek(0)
         original_image = Image.open(uploaded_file)
         original_image.load()
 
@@ -863,43 +876,37 @@ else:
             "canny_high": canny_high
         }
 
-        activity_signature = (
-            uploaded_file.name,
-            tuple(sorted(activity_settings.items()))
-        )
-
-        if (
-            LOCAL_STORAGE_AVAILABLE
-            and st.session_state.get("_last_activity_signature")
-            != activity_signature
+        if st.sidebar.button(
+            "➕ Add Current Editing to Recent",
+            use_container_width=True,
+            key="add_current_to_recent"
         ):
-            history = load_recent_activity()
+            try:
+                image_bytes = uploaded_file.getvalue()
+                image_data = base64.b64encode(image_bytes).decode("ascii")
+                history = load_recent_activity()
+                new_activity = {
+                    "filename": uploaded_file.name,
+                    "time": datetime.now().strftime("%Y-%m-%d %H:%M"),
+                    "actions": describe_processing_actions(activity_settings),
+                    "settings": activity_settings,
+                    "mime_type": getattr(uploaded_file, "type", "image/jpeg"),
+                    "image_data": image_data
+                }
+                history.insert(0, new_activity)
+                history = history[:ACTIVITY_LIMIT]
 
-            new_activity = {
-                "filename": uploaded_file.name,
-                "time": datetime.now().strftime("%Y-%m-%d %H:%M"),
-                "actions": describe_processing_actions(activity_settings)
-            }
-
-            history.insert(0, new_activity)
-            history = history[:ACTIVITY_LIMIT]
-
-            if save_recent_activity(history):
-                # Save the signature before rerunning to prevent duplicates.
-                st.session_state["_last_activity_signature"] = (
-                    activity_signature
-                )
-
-                # The package recommends waiting after setItem() when
-                # st.rerun() is used, so the browser can finish the write.
-                time.sleep(1.5)
-                st.rerun()
-            else:
-                st.warning(
-                    "Your image was processed, but Recent Activity "
-                    "could not be saved in this browser."
-                )
-
+                if save_recent_activity(history):
+                    st.sidebar.success("Editing session added to Recent Activity.")
+                    time.sleep(1.5)
+                    st.rerun()
+                else:
+                    st.sidebar.error(
+                        "The browser could not save this image. The image may be "
+                        "too large for browser storage. Try a smaller image."
+                    )
+            except Exception as error:
+                st.sidebar.error(f"Could not add this session: {error}")
 
         # 11. IMAGE PROCESSING PIPELINE
         # ==========================================
