@@ -2,9 +2,19 @@
 import streamlit as st
 import numpy as np
 import io
+import json
+from datetime import datetime
 import matplotlib.pyplot as plt
 
 from PIL import Image
+
+try:
+    from streamlit_local_storage import LocalStorage
+    local_storage = LocalStorage()
+    LOCAL_STORAGE_AVAILABLE = True
+except ImportError:
+    local_storage = None
+    LOCAL_STORAGE_AVAILABLE = False
 
 from modules.image_processing import (
     convert_to_grayscale,
@@ -41,6 +51,127 @@ st.set_page_config(
     page_icon="🖼️",
     layout="wide"
 )
+
+
+# ==========================================
+# 1A. BROWSER-BASED RECENT ACTIVITY
+# ==========================================
+
+ACTIVITY_STORAGE_KEY = "imagelab_recent_activity_v1"
+ACTIVITY_LIMIT = 12
+
+
+def load_recent_activity():
+    """Load this browser's activity history from local storage."""
+    if not LOCAL_STORAGE_AVAILABLE:
+        return []
+
+    try:
+        saved_activity = local_storage.getItem(
+            ACTIVITY_STORAGE_KEY,
+            key="imagelab_activity_reader"
+        )
+
+        if saved_activity is None or saved_activity == "":
+            return []
+
+        if isinstance(saved_activity, str):
+            saved_activity = json.loads(saved_activity)
+
+        if isinstance(saved_activity, list):
+            return saved_activity
+
+        return []
+
+    except Exception:
+        return []
+
+
+def save_recent_activity(activity_items):
+    """Save activity metadata in the visitor's browser."""
+    if not LOCAL_STORAGE_AVAILABLE:
+        return
+
+    try:
+        local_storage.setItem(
+            ACTIVITY_STORAGE_KEY,
+            json.dumps(activity_items, ensure_ascii=False)
+        )
+    except Exception:
+        pass
+
+
+def describe_processing_actions(settings):
+    """Create a short description of the active processing operations."""
+    actions = []
+
+    if settings["brightness"] != 0:
+        actions.append(f"Brightness {settings['brightness']:+d}")
+
+    if settings["contrast"] != 1.0:
+        actions.append(f"Contrast {settings['contrast']:.1f}")
+
+    if settings["gamma"] != 1.0:
+        actions.append(f"Gamma {settings['gamma']:.1f}")
+
+    if settings["equalization"]:
+        actions.append("Histogram equalization")
+
+    if settings["filter_method"] != "None":
+        actions.append(
+            f"{settings['filter_method']} ({settings['kernel_size']}×{settings['kernel_size']})"
+        )
+
+    if settings["grayscale"]:
+        actions.append("Grayscale")
+
+    if settings["negative"]:
+        actions.append("Image negative")
+
+    if settings["edge_method"] != "None":
+        actions.append(f"{settings['edge_method']} edge detection")
+
+    if not actions:
+        actions.append("Original image / no adjustments")
+
+    return ", ".join(actions)
+
+
+# Show activity history in the sidebar, including before an image is uploaded.
+st.sidebar.markdown("## 🕘 Recent Activity")
+st.sidebar.caption("Saved privately in this browser.")
+
+if LOCAL_STORAGE_AVAILABLE:
+    recent_activity = load_recent_activity()
+
+    if recent_activity:
+        for activity in recent_activity[:ACTIVITY_LIMIT]:
+            st.sidebar.markdown(
+                f"**{activity.get('filename', 'Image')}**"
+            )
+            st.sidebar.caption(
+                f"{activity.get('time', '')} · {activity.get('actions', '')}"
+            )
+            st.sidebar.markdown("---")
+    else:
+        st.sidebar.caption("Your recent image-processing activity will appear here.")
+
+    if st.sidebar.button(
+        "🗑️ Clear Activity History",
+        use_container_width=True,
+        key="clear_activity_history"
+    ):
+        save_recent_activity([])
+        st.session_state.pop("_last_activity_signature", None)
+        st.sidebar.success("Activity history cleared.")
+        st.rerun()
+else:
+    st.sidebar.warning(
+        "Activity history needs the streamlit-local-storage package. "
+        "Add it to requirements.txt and redeploy."
+    )
+
+st.sidebar.markdown("---")
 
 
 # ==========================================
@@ -490,18 +621,6 @@ if uploaded_file is None:
         </div>
         """)
 
-    st.markdown(
-        """
-        <div class="footer">
-            <strong>ImageLab</strong><br>
-            Smart Image Enhancement and Analysis System<br>
-            Group 5 | Computer Science
-        </div>
-        """,
-        unsafe_allow_html=True
-    )
-
-
 # ==========================================
 # 8. IMAGE PROCESSING WORKSPACE
 # ==========================================
@@ -697,7 +816,49 @@ else:
 
 
         # ==========================================
-        # 10. IMAGE PROCESSING PIPELINE
+        # 10. SAVE RECENT ACTIVITY
+        # ==========================================
+
+        activity_settings = {
+            "brightness": brightness_value,
+            "contrast": contrast_value,
+            "gamma": gamma_value,
+            "equalization": equalization_enabled,
+            "filter_method": filter_method,
+            "kernel_size": kernel_size,
+            "grayscale": grayscale_enabled,
+            "negative": negative_enabled,
+            "edge_method": edge_method,
+            "edge_source": edge_source,
+            "canny_low": canny_low,
+            "canny_high": canny_high
+        }
+
+        activity_signature = (
+            uploaded_file.name,
+            tuple(sorted(activity_settings.items()))
+        )
+
+        if (
+            LOCAL_STORAGE_AVAILABLE
+            and st.session_state.get("_last_activity_signature") != activity_signature
+        ):
+            history = load_recent_activity()
+
+            new_activity = {
+                "filename": uploaded_file.name,
+                "time": datetime.now().strftime("%Y-%m-%d %H:%M"),
+                "actions": describe_processing_actions(activity_settings)
+            }
+
+            history.insert(0, new_activity)
+            history = history[:ACTIVITY_LIMIT]
+            save_recent_activity(history)
+            st.session_state["_last_activity_signature"] = activity_signature
+
+
+        # ==========================================
+        # 11. IMAGE PROCESSING PIPELINE
         # ==========================================
 
         processed_image = image_array.copy()
@@ -725,7 +886,7 @@ else:
 
 
         # ==========================================
-        # 11. SPATIAL FILTERING
+        # 12. SPATIAL FILTERING
         # ==========================================
 
         before_filter = processed_image.copy()
@@ -773,7 +934,7 @@ else:
 
 
         # ==========================================
-        # 12. GRAYSCALE AND NEGATIVE
+        # 13. GRAYSCALE AND NEGATIVE
         # ==========================================
 
         if grayscale_enabled:
@@ -790,7 +951,7 @@ else:
 
 
         # ==========================================
-        # 13. IMAGE INFORMATION
+        # 14. IMAGE INFORMATION
         # ==========================================
 
         info1, info2, info3 = st.columns(3)
@@ -801,7 +962,7 @@ else:
 
 
         # ==========================================
-        # 14. IMAGE COMPARISON
+        # 15. IMAGE COMPARISON
         # ==========================================
 
         st.markdown("### 🖼️ Image Comparison")
@@ -828,7 +989,7 @@ else:
 
 
         # ==========================================
-        # 15. FILTERING ANALYSIS
+        # 16. FILTERING ANALYSIS
         # ==========================================
 
         if filter_method != "None":
@@ -880,7 +1041,7 @@ else:
 
 
         # ==========================================
-        # 16. EDGE DETECTION
+        # 17. EDGE DETECTION
         # ==========================================
 
         if edge_method != "None":
@@ -967,7 +1128,7 @@ else:
 
 
         # ==========================================
-        # 17. APPLIED ADJUSTMENTS
+        # 18. APPLIED ADJUSTMENTS
         # ==========================================
 
         st.markdown("---")
@@ -1010,7 +1171,7 @@ else:
 
 
         # ==========================================
-        # 18. HISTOGRAM ANALYSIS
+        # 19. HISTOGRAM ANALYSIS
         # ==========================================
 
         st.markdown("---")
@@ -1079,7 +1240,7 @@ else:
 
 
         # ==========================================
-        # 19. IMAGE INFORMATION
+        # 20. IMAGE INFORMATION
         # ==========================================
 
         with st.expander("🖼️ Image Information"):
@@ -1109,7 +1270,7 @@ else:
 
 
         # ==========================================
-        # 20. DOWNLOAD
+        # 21. DOWNLOAD
         # ==========================================
 
         st.markdown("---")
@@ -1147,7 +1308,7 @@ else:
 
 
 # ==========================================
-# 21. FOOTER
+# 22. FOOTER
 # ==========================================
 
 st.markdown("---")
